@@ -165,8 +165,8 @@ function render() {
         if (hx && hy) el('circle', { ...attrs, cx: px, cy: py, r: 8 / scale }, ig);
         else { const s = 13 / scale; el('rect', { ...attrs, x: px - s/2, y: py - s/2, width: s, height: s, rx: 2 / scale }, ig); }
       }
-      el('line', { x1: it.w/2, y1: 0, x2: it.w/2, y2: -24 / scale, stroke: '#5b7c6a', 'stroke-width': 1.5 / scale }, ig);
-      el('circle', { cx: it.w/2, cy: -24 / scale, r: 8 / scale, class: 'rot', 'data-handle': 'rot' }, ig);
+      el('line', { x1: it.w/2, y1: 0, x2: it.w/2, y2: -36 / scale, stroke: '#5b7c6a', 'stroke-width': 1.5 / scale }, ig);
+      el('circle', { cx: it.w/2, cy: -36 / scale, r: 8 / scale, class: 'rot', 'data-handle': 'rot' }, ig);
     }
   }
   // labels drawn upright in screen space so they never rotate or scale oddly
@@ -175,7 +175,28 @@ function render() {
     const t = el('text', { x: cx, y: cy - 7, class: 'lbl' }, svg); t.textContent = it.label;
     const d = el('text', { x: cx, y: cy + 10, class: 'dim' }, svg); d.textContent = `${Math.round(it.w)}×${Math.round(it.h)}`;
   }
+  // floating duplicate button beside the selected shape
+  const sel = r.items.find(i => i.id === selId);
+  if (sel) {
+    const t = sel.rot * Math.PI / 180, cx = sel.x + sel.w / 2, cy = sel.y + sel.h / 2;
+    const lx = sel.w / 2 + 22 / scale, ly = -sel.h / 2 - 22 / scale; // just outside top-right corner
+    const bx = offX + (cx + lx * Math.cos(t) - ly * Math.sin(t)) * scale;
+    const by = offY + (cy + lx * Math.sin(t) + ly * Math.cos(t)) * scale;
+    const bg = el('g', { 'data-dup': '1', style: 'cursor:copy' }, svg);
+    el('circle', { cx: bx, cy: by, r: 15, fill: '#5b7c6a' }, bg);
+    el('rect', { x: bx - 6, y: by - 3, width: 8, height: 8, fill: 'none', stroke: '#fff', 'stroke-width': 1.6, rx: 1.5 }, bg);
+    el('rect', { x: bx - 2, y: by - 7, width: 8, height: 8, fill: '#5b7c6a', stroke: '#fff', 'stroke-width': 1.6, rx: 1.5 }, bg);
+    el('title', {}, bg).textContent = 'Duplicate (Ctrl+D)';
+  }
   renderHeader(); renderPanel();
+}
+
+// copy goes right next to the original (handy for lining up cabinets); wraps below if it would leave the room
+function duplicateSel() {
+  const r = room(), it = r.items.find(i => i.id === selId); if (!it) return;
+  const c = { ...it, id: uid(), blob: it.blob ? [...it.blob] : undefined };
+  if (it.x + it.w * 2 <= r.w) c.x = it.x + it.w; else if (it.y + it.h * 2 <= r.l) c.y = it.y + it.h; else { c.x += 20; c.y += 20; }
+  r.items.push(c); selId = c.id; save(); render();
 }
 
 // ---------- interaction ----------
@@ -185,6 +206,7 @@ function toRoom(e) {
   return { x: (e.clientX - b.left - offX) / scale, y: (e.clientY - b.top - offY) / scale };
 }
 svg.addEventListener('pointerdown', e => {
+  if (e.target.closest('[data-dup]')) { duplicateSel(); return; }
   const shapeEl = e.target.closest('[data-id]');
   if (!shapeEl) { selId = null; render(); return; }
   const it = room().items.find(i => i.id === shapeEl.dataset.id);
@@ -228,6 +250,7 @@ window.addEventListener('keydown', e => {
   const it = room().items.find(i => i.id === selId);
   const step = e.shiftKey ? 1 : SNAP;
   if (e.key === 'Delete' || e.key === 'Backspace') { removeSel(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSel(); return; }
   const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
   if (mv) { it.x += mv[0]; it.y += mv[1]; e.preventDefault(); save(); render(); }
 });
@@ -244,7 +267,7 @@ function renderPanel() {
     panel.innerHTML = `<h2>${room().name}</h2>
       <p class="hint">Add a shape with the green buttons, then tap it to edit.<br><br>
       • Drag to move<br>• Drag any white dot or square on the edges to resize<br>• Drag the green top dot to rotate (snaps to 15°)<br>
-      • Arrow keys nudge 5 cm (Shift = 1 cm)<br><br>Grid lines = 50 cm. Everything saves automatically in this browser — use Export to keep a backup or move to another device.</p>
+      • Tap the green copy button (or Ctrl+D) to duplicate — the copy lands right next to the original<br>• Arrow keys nudge 5 cm (Shift = 1 cm)<br><br>Grid lines = 50 cm. Everything saves automatically in this browser — use Export to keep a backup or move to another device.</p>
       <p class="hint">${room().items.length} item(s) in this room.</p>`;
     return;
   }
@@ -274,10 +297,7 @@ function renderPanel() {
   bind('pX', 'x', 1); bind('pY', 'y', 1); bind('pR', 'rot', 1); bind('pC', 'color');
   const blobBtn = document.getElementById('pBlob');
   if (blobBtn) blobBtn.onclick = () => { it.blob = blobPoints(); save(); render(); };
-  document.getElementById('pDup').onclick = () => {
-    const c = { ...it, id: uid(), x: it.x + 20, y: it.y + 20, blob: it.blob ? [...it.blob] : undefined };
-    room().items.push(c); selId = c.id; save(); render();
-  };
+  document.getElementById('pDup').onclick = duplicateSel;
   document.getElementById('pDel').onclick = removeSel;
 }
 // re-render the drawing without rebuilding the panel (keeps keyboard focus while typing)
