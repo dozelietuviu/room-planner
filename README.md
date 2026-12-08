@@ -2,7 +2,7 @@
 
 A simple 2D floor-plan tool for working out what fits where in a room.
 
-**Use it:** https://dozelietuviu.github.io/-room-planner/ (or open `index.html` in any browser)
+**Use it:** https://dozelietuviu.github.io/room-planner/ (or open `index.html` in any browser)
 
 - Set a room's width and length (cm). You can keep several rooms.
 - Add rectangles, circles, triangles or organic blob shapes.
