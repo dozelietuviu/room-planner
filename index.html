@@ -54,6 +54,7 @@
   <button class="primary" data-add="circle">◯ Circle</button>
   <button class="primary" data-add="triangle">△ Triangle</button>
   <button class="primary" data-add="organic">☁ Organic</button>
+  <button id="multiBtn" title="Tap shapes to add them to the selection">☐ Select several</button>
   <span class="sep"></span>
   <button id="undoBtn" title="Undo (Ctrl+Z)">↶ Undo</button>
   <button id="redoBtn" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
@@ -73,7 +74,10 @@ const KEY = 'room-planner-v1';
 const SNAP = 5; // cm
 const COLORS = ['#d8c3a5','#a3b9a5','#b7c4d6','#e2b4a0','#cfc6e0','#e8d9a0','#c9c9c9'];
 let state = load();
-let selId = null;
+let selId = null;   // the one selected shape (when exactly one is selected)
+let multi = [];     // every selected shape id
+let multiMode = false; // phone-friendly: taps add to the selection
+function select(ids) { multi = ids; selId = ids.length === 1 ? ids[0] : null; }
 
 function load() {
   try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.rooms && s.rooms.length) return s; } catch(e) {}
@@ -99,7 +103,7 @@ function restore(from, to) {
   if (!from.length) return;
   to.push(lastSaved); lastSaved = from.pop(); state = JSON.parse(lastSaved); lastMergeAt = 0;
   if (!room()) state.current = 0;
-  if (!room().items.some(i => i.id === selId)) selId = null;
+  select(multi.filter(id => room().items.some(i => i.id === id)));
   try { localStorage.setItem(KEY, lastSaved); } catch(e) {}
   render(); updateUndoButtons();
 }
@@ -126,7 +130,7 @@ function addItem(type) {
     x: snap(r.w / 2 - w / 2 - 50 + off), y: snap(r.l / 2 - h / 2 - 50 + off), w, h, rot: 0,
     color: COLORS[r.items.length % COLORS.length] };
   if (type === 'organic') it.blob = blobPoints();
-  r.items.push(it); selId = it.id; save(); render();
+  r.items.push(it); select([it.id]); save(); render();
 }
 
 // ---------- SVG rendering ----------
@@ -162,6 +166,52 @@ function shapePath(it) {
   return null;
 }
 
+function drawShape(parent, it, attrs) {
+  if (it.type === 'rect') el('rect', { ...attrs, x: 0, y: 0, width: it.w, height: it.h, rx: 2 }, parent);
+  else if (it.type === 'circle') el('ellipse', { ...attrs, cx: it.w/2, cy: it.h/2, rx: it.w/2, ry: it.h/2 }, parent);
+  else el('path', { ...attrs, d: shapePath(it) }, parent);
+}
+
+// ---------- merge / split ----------
+// a shape's pieces in room coordinates (a plain shape is one piece; a merged one has several)
+function worldParts(it) {
+  if (it.type !== 'group') return [{ type: it.type, x: it.x, y: it.y, w: it.w, h: it.h, rot: it.rot, blob: it.blob, label: it.label, color: it.color }];
+  const sx = it.w / it.w0, sy = it.h / it.h0, t = it.rot * Math.PI / 180, cos = Math.cos(t), sin = Math.sin(t);
+  return it.parts.map(p => {
+    const lx = (p.x + p.w / 2) * sx - it.w / 2, ly = (p.y + p.h / 2) * sy - it.h / 2;
+    const cx = it.x + it.w / 2 + lx * cos - ly * sin, cy = it.y + it.h / 2 + lx * sin + ly * cos;
+    const w = p.w * sx, h = p.h * sy;
+    return { ...p, x: cx - w / 2, y: cy - h / 2, w, h, rot: ((p.rot + it.rot) % 360 + 360) % 360 };
+  });
+}
+function mergeSel() {
+  const r = room(), items = r.items.filter(i => multi.includes(i.id));
+  if (items.length < 2) return;
+  const parts = items.flatMap(worldParts);
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const p of parts) {
+    const t = p.rot * Math.PI / 180, cx = p.x + p.w / 2, cy = p.y + p.h / 2;
+    for (const [a, b] of [[-1,-1],[1,-1],[1,1],[-1,1]]) {
+      const lx = a * p.w / 2, ly = b * p.h / 2, X = cx + lx * Math.cos(t) - ly * Math.sin(t), Y = cy + lx * Math.sin(t) + ly * Math.cos(t);
+      x0 = Math.min(x0, X); y0 = Math.min(y0, Y); x1 = Math.max(x1, X); y1 = Math.max(y1, Y);
+    }
+  }
+  const w = x1 - x0, h = y1 - y0;
+  const merged = { id: uid(), type: 'group', label: items.map(i => i.label).join(' + '), color: items[0].color,
+    x: Math.round(x0), y: Math.round(y0), w: Math.round(w), h: Math.round(h), rot: 0, w0: w, h0: h,
+    parts: parts.map(p => ({ ...p, x: p.x - x0, y: p.y - y0 })) };
+  const at = r.items.indexOf(items[0]);
+  r.items = r.items.filter(i => !multi.includes(i.id)); r.items.splice(at, 0, merged);
+  multiMode = false; select([merged.id]); save(); render();
+}
+function splitSel() {
+  const r = room(), it = r.items.find(i => i.id === selId); if (!it || it.type !== 'group') return;
+  const pieces = worldParts(it).map(p => ({ ...p, id: uid(), x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.w), h: Math.round(p.h),
+    label: p.label || it.label, color: p.color || it.color }));
+  r.items.splice(r.items.indexOf(it), 1, ...pieces);
+  select(pieces.map(p => p.id)); save(); render();
+}
+
 function render() {
   const r = room();
   const box = svg.getBoundingClientRect();
@@ -184,13 +234,21 @@ function render() {
   const t2 = el('text', { x: offX - 12, y: offY + r.l * scale / 2, class: 'dim', transform: `rotate(-90 ${offX - 12} ${offY + r.l * scale / 2})` }, svg); t2.textContent = `${r.l} cm`;
 
   for (const it of r.items) {
-    const sel = it.id === selId;
+    const sel = multi.includes(it.id);
     const ig = el('g', { transform: `translate(${it.x},${it.y}) rotate(${it.rot} ${it.w/2} ${it.h/2})`, class: 'shape', 'data-id': it.id }, g);
-    const common = { fill: it.color, stroke: sel ? '#5b7c6a' : '#555', 'stroke-width': (sel ? 3 : 1.5) / scale, 'fill-opacity': 0.9 };
-    if (it.type === 'rect') el('rect', { ...common, x: 0, y: 0, width: it.w, height: it.h, rx: 2 }, ig);
-    else if (it.type === 'circle') el('ellipse', { ...common, cx: it.w/2, cy: it.h/2, rx: it.w/2, ry: it.h/2 }, ig);
-    else el('path', { ...common, d: shapePath(it) }, ig);
-    if (sel) {
+    const strokeCol = sel ? '#5b7c6a' : '#555';
+    if (it.type === 'group') {
+      // merged shape: draw every part with a thick outline, then all fills on top → one shared outer outline
+      const pg = el('g', { transform: `scale(${it.w / it.w0} ${it.h / it.h0})` }, ig);
+      for (const pass of [0, 1]) for (const part of it.parts) {
+        const wg = el('g', { transform: `translate(${part.x},${part.y}) rotate(${part.rot} ${part.w/2} ${part.h/2})` }, pg);
+        drawShape(wg, part, pass === 0
+          ? { fill: strokeCol, stroke: strokeCol, 'stroke-width': sel ? 6 : 3, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' }
+          : { fill: it.color, stroke: 'none' });
+      }
+    } else drawShape(ig, it, { fill: it.color, stroke: strokeCol, 'stroke-width': (sel ? 3 : 1.5) / scale, 'fill-opacity': 0.9 });
+    if (sel && it.id !== selId) el('rect', { x: 0, y: 0, width: it.w, height: it.h, fill: 'none', stroke: '#5b7c6a', 'stroke-dasharray': `${6/scale} ${4/scale}`, 'stroke-width': 2 / scale }, ig);
+    if (it.id === selId) {
       el('rect', { x: 0, y: 0, width: it.w, height: it.h, fill: 'none', stroke: '#5b7c6a', 'stroke-dasharray': `${4/scale} ${4/scale}`, 'stroke-width': 1 / scale }, ig);
       // 8 resize handles: corners (round) and edge midpoints (square)
       for (const [hx, hy] of [[-1,-1],[0,-1],[1,-1],[1,0],[1,1],[0,1],[-1,1],[-1,0]]) {
@@ -210,7 +268,7 @@ function render() {
   }
   // floating duplicate button beside the selected shape
   const sel = r.items.find(i => i.id === selId);
-  if (sel) {
+  if (sel && !drag) {
     const t = sel.rot * Math.PI / 180, cx = sel.x + sel.w / 2, cy = sel.y + sel.h / 2;
     const lx = sel.w / 2 + 22 / scale, ly = -sel.h / 2 - 22 / scale; // just outside top-right corner
     const bx = offX + (cx + lx * Math.cos(t) - ly * Math.sin(t)) * scale;
@@ -231,9 +289,9 @@ function render() {
 // copy goes right next to the original (handy for lining up cabinets); wraps below if it would leave the room
 function duplicateSel() {
   const r = room(), it = r.items.find(i => i.id === selId); if (!it) return;
-  const c = { ...it, id: uid(), blob: it.blob ? [...it.blob] : undefined };
+  const c = { ...JSON.parse(JSON.stringify(it)), id: uid() };
   if (it.x + it.w * 2 <= r.w) c.x = it.x + it.w; else if (it.y + it.h * 2 <= r.l) c.y = it.y + it.h; else { c.x += 20; c.y += 20; }
-  r.items.push(c); selId = c.id; save(); render();
+  r.items.push(c); select([c.id]); save(); render();
 }
 
 // ---------- interaction ----------
@@ -246,12 +304,16 @@ svg.addEventListener('pointerdown', e => {
   if (e.target.closest('[data-dup]')) { duplicateSel(); return; }
   if (e.target.closest('[data-del]')) { removeSel(); return; }
   const shapeEl = e.target.closest('[data-id]');
-  if (!shapeEl) { selId = null; render(); return; }
+  if (!shapeEl) { if (!multiMode) { select([]); render(); } return; }
   const it = room().items.find(i => i.id === shapeEl.dataset.id);
-  selId = it.id;
-  const p = toRoom(e);
-  const handle = e.target.dataset.handle;
-  drag = { it, mode: handle || 'move', start: p, orig: { ...it } };
+  const p = toRoom(e), handle = e.target.dataset.handle;
+  if (multiMode || e.shiftKey || e.ctrlKey || e.metaKey) {
+    // add/remove from the selection
+    select(multi.includes(it.id) ? multi.filter(id => id !== it.id) : [...multi, it.id]);
+    if (!multi.includes(it.id)) { render(); return; }
+  } else if (!(multi.length > 1 && multi.includes(it.id))) select([it.id]);
+  const group = room().items.filter(i => multi.includes(i.id));
+  drag = { it, mode: handle || 'move', start: p, orig: { ...it }, group: group.map(g => ({ g, x: g.x, y: g.y })), moved: false };
   svg.setPointerCapture(e.pointerId);
   render();
 });
@@ -259,7 +321,8 @@ svg.addEventListener('pointermove', e => {
   if (!drag) return;
   const p = toRoom(e), { it, orig } = drag;
   if (drag.mode === 'move') {
-    it.x = snap(orig.x + p.x - drag.start.x); it.y = snap(orig.y + p.y - drag.start.y);
+    // moves every selected shape together
+    for (const o of drag.group) { o.g.x = snap(o.x + p.x - drag.start.x); o.g.y = snap(o.y + p.y - drag.start.y); }
   } else if (drag.mode.includes(',')) {
     // resize from any side/corner in the item's own (rotated) frame; the opposite side stays put
     const [hx, hy] = drag.mode.split(',').map(Number);
@@ -279,7 +342,7 @@ svg.addEventListener('pointermove', e => {
   }
   render();
 });
-const endDrag = () => { if (drag) { drag = null; save(); } };
+const endDrag = () => { if (drag) { drag = null; save(); render(); } };
 svg.addEventListener('pointerup', endDrag);
 svg.addEventListener('pointercancel', endDrag);
 window.addEventListener('resize', render);
@@ -288,32 +351,41 @@ window.addEventListener('keydown', e => {
   const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (mod && k === 'y') { e.preventDefault(); redo(); return; }
-  if (!selId) return;
-  const it = room().items.find(i => i.id === selId);
+  if (!multi.length) return;
+  if (mod && k === 'g') { e.preventDefault(); e.shiftKey ? splitSel() : mergeSel(); return; }
   const step = e.shiftKey ? 1 : SNAP;
   if (e.key === 'Delete' || e.key === 'Backspace') { removeSel(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') { e.preventDefault(); duplicateSel(); return; }
   const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
-  if (mv) { it.x += mv[0]; it.y += mv[1]; e.preventDefault(); save(); render(); }
+  if (mv) { for (const it of room().items.filter(i => multi.includes(i.id))) { it.x += mv[0]; it.y += mv[1]; } e.preventDefault(); save(); render(); }
 });
 
 function removeSel() {
-  const r = room(); r.items = r.items.filter(i => i.id !== selId); selId = null; save(); render();
+  const r = room(); r.items = r.items.filter(i => !multi.includes(i.id)); select([]); save(); render();
 }
 
 // ---------- side panel ----------
 const panel = document.getElementById('panel');
 function renderPanel() {
+  if (multi.length > 1) {
+    panel.innerHTML = `<h2>${multi.length} shapes selected</h2>
+      <p class="hint">Drag any of them to move them together.</p>
+      <div class="row" style="flex-wrap:wrap"><button id="pMerge" class="primary">Merge into one</button><button id="pDel" class="danger">Delete all</button></div>
+      <p class="hint">Merging joins them into a single shape with one outline and one label — handy for an L-shaped counter. You can split it apart again later.</p>`;
+    document.getElementById('pMerge').onclick = mergeSel;
+    document.getElementById('pDel').onclick = removeSel;
+    return;
+  }
   const it = room().items.find(i => i.id === selId);
   if (!it) {
     panel.innerHTML = `<h2>${room().name}</h2>
       <p class="hint">Add a shape with the green buttons, then tap it to edit.<br><br>
       • Drag to move<br>• Drag any white dot or square on the edges to resize<br>• Drag the green top dot to rotate (snaps to 15°)<br>
-      • Tap the green copy button (or Ctrl+D) to duplicate — the copy lands right next to the original<br>• Red × (or Delete key) removes the selected shape<br>• Undo / Redo up top (Ctrl+Z / Ctrl+Shift+Z) — up to 100 steps back<br>• Arrow keys nudge 5 cm (Shift = 1 cm)<br><br>Grid lines = 50 cm. Everything saves automatically in this browser — use Export to keep a backup or move to another device.</p>
+      • Tap the green copy button (or Ctrl+D) to duplicate — the copy lands right next to the original<br>• Red × (or Delete key) removes the selected shape<br>• Undo / Redo up top (Ctrl+Z / Ctrl+Shift+Z) — up to 100 steps back<br>• To merge: tap <b>Select several</b> (or hold Shift and click), pick the shapes, then <b>Merge into one</b><br>• Arrow keys nudge 5 cm (Shift = 1 cm)<br><br>Grid lines = 50 cm. Everything saves automatically in this browser — use Export to keep a backup or move to another device.</p>
       <p class="hint">${room().items.length} item(s) in this room.</p>`;
     return;
   }
-  panel.innerHTML = `<h2>Selected: ${it.type}</h2>
+  panel.innerHTML = `<h2>Selected: ${it.type === 'group' ? 'merged shape' : it.type}</h2>
     <div class="row"><label>Label</label><input type="text" id="pLabel"></div>
     <div class="row"><label>Width</label><input type="number" id="pW" min="5" step="5"> cm</div>
     <div class="row"><label>Depth</label><input type="number" id="pH" min="5" step="5"> cm</div>
@@ -323,6 +395,7 @@ function renderPanel() {
     <div class="row"><label>Colour</label><input type="color" id="pC"></div>
     <div class="row" style="flex-wrap:wrap">
       ${it.type === 'organic' ? '<button id="pBlob">Reshape</button>' : ''}
+      ${it.type === 'group' ? '<button id="pSplit">Split apart</button>' : ''}
       <button id="pDup">Duplicate</button>
       <button id="pDel" class="danger">Delete</button>
     </div>`;
@@ -338,6 +411,7 @@ function renderPanel() {
   bind('pLabel', 'label'); bind('pW', 'w', 1); bind('pH', 'h', 1);
   bind('pX', 'x', 1); bind('pY', 'y', 1); bind('pR', 'rot', 1); bind('pC', 'color');
   const blobBtn = document.getElementById('pBlob');
+  const splitBtn = document.getElementById('pSplit'); if (splitBtn) splitBtn.onclick = splitSel;
   if (blobBtn) blobBtn.onclick = () => { it.blob = blobPoints(); save(); render(); };
   document.getElementById('pDup').onclick = duplicateSel;
   document.getElementById('pDel').onclick = removeSel;
@@ -350,26 +424,30 @@ const roomSel = document.getElementById('roomSel'), roomW = document.getElementB
 function renderHeader() {
   roomSel.innerHTML = state.rooms.map((r, i) => `<option value="${i}">${r.name.replace(/</g, '&lt;')}</option>`).join('');
   roomSel.value = state.current;
+  multiBtn.textContent = multiMode ? '☑ Selecting… (tap to finish)' : '☐ Select several';
+  multiBtn.classList.toggle('primary', multiMode);
   if (document.activeElement !== roomName) roomName.value = room().name;
   if (document.activeElement !== roomW) roomW.value = room().w;
   if (document.activeElement !== roomL) roomL.value = room().l;
 }
-roomSel.onchange = () => { state.current = +roomSel.value; selId = null; save(); render(); };
+roomSel.onchange = () => { state.current = +roomSel.value; select([]); save(); render(); };
 roomW.oninput = () => { const v = parseFloat(roomW.value); if (v >= 50) { room().w = v; save(true); render(); } };
 roomL.oninput = () => { const v = parseFloat(roomL.value); if (v >= 50) { room().l = v; save(true); render(); } };
 const roomName = document.getElementById('roomName');
 roomName.oninput = () => { room().name = roomName.value || 'Room'; save(true); renderHeader(); };
 document.getElementById('undoBtn').onclick = undo;
+const multiBtn = document.getElementById('multiBtn');
+multiBtn.onclick = () => { multiMode = !multiMode; render(); };
 document.getElementById('redoBtn').onclick = redo;
 document.getElementById('newRoom').onclick = () => {
-  state.rooms.push({ name: 'Room ' + (state.rooms.length + 1), w: 400, l: 400, items: [] }); state.current = state.rooms.length - 1; selId = null; save(); render();
+  state.rooms.push({ name: 'Room ' + (state.rooms.length + 1), w: 400, l: 400, items: [] }); state.current = state.rooms.length - 1; select([]); save(); render();
 };
 const delBtn = document.getElementById('delRoom');
 delBtn.onclick = () => {
   if (state.rooms.length === 1) { delBtn.textContent = 'Need 1 room'; setTimeout(() => delBtn.textContent = 'Delete room', 1500); return; }
   if (delBtn.textContent !== 'Tap again to delete') { delBtn.textContent = 'Tap again to delete'; setTimeout(() => delBtn.textContent = 'Delete room', 3000); return; }
   delBtn.textContent = 'Delete room';
-  state.rooms.splice(state.current, 1); state.current = 0; selId = null; save(); render();
+  state.rooms.splice(state.current, 1); state.current = 0; select([]); save(); render();
 };
 document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addItem(b.dataset.add));
 
@@ -386,7 +464,7 @@ importFile.onchange = async () => {
   try {
     const s = JSON.parse(await importFile.files[0].text());
     if (!s.rooms || !s.rooms.length) throw 0;
-    state = s; state.current = 0; selId = null; save(); render();
+    state = s; state.current = 0; select([]); save(); render();
   } catch (e) { document.getElementById('importBtn').textContent = 'Bad file'; }
   importFile.value = '';
 };
