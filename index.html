@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Room Planner</title>
+<meta name="claude:search" content="A simple 2D floor-plan tool. Set a room's width and length in centimetres, add labelled rectangles, circles, triangles and organic blob shapes, then drag, resize and rotate them on a grid. Several rooms can be kept and exported as a file.">
+<style>
+  :root { --bg:#f6f4f0; --panel:#fff; --ink:#2b2b2b; --muted:#888; --line:#ddd8cf; --accent:#5b7c6a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 10px; background:var(--panel); border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0 8px 0 0; }
+  button, select, input { font:inherit; font-size:14px; }
+  button { border:1px solid var(--line); background:#fff; border-radius:8px; padding:6px 10px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button.danger { color:#b33; }
+  select, input { border:1px solid var(--line); border-radius:8px; padding:5px 8px; background:#fff; }
+  input[type=number] { width:80px; }
+  .sep { width:1px; height:24px; background:var(--line); margin:0 4px; }
+  main { flex:1; display:flex; min-height:0; }
+  #stage { flex:1; position:relative; min-width:0; touch-action:none; }
+  svg { width:100%; height:100%; display:block; user-select:none; }
+  aside { width:260px; background:var(--panel); border-left:1px solid var(--line); padding:12px; overflow:auto; }
+  aside h2 { font-size:14px; margin:0 0 10px; }
+  .row { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  .row label { width:70px; font-size:13px; color:var(--muted); }
+  .row input[type=text] { flex:1; min-width:0; }
+  .hint { font-size:12px; color:var(--muted); line-height:1.4; }
+  .shape { cursor:move; }
+  .handle { fill:#fff; stroke:var(--accent); stroke-width:2; cursor:nwse-resize; }
+  .rot { fill:var(--accent); cursor:grab; }
+  .lbl { font-size:13px; fill:#222; pointer-events:none; text-anchor:middle; dominant-baseline:middle; font-weight:600; }
+  .dim { font-size:11px; fill:#555; pointer-events:none; text-anchor:middle; }
+  @media (max-width:700px) {
+    main { flex-direction:column; }
+    aside { width:auto; border-left:none; border-top:1px solid var(--line); max-height:42vh; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Room Planner</h1>
+  <select id="roomSel" title="Room"></select>
+  <input id="roomName" type="text" style="width:120px" title="Room name">
+  <button id="newRoom">+ Room</button>
+  <span class="hint">W</span><input id="roomW" type="number" min="50" step="10" title="Room width (cm)">
+  <span class="hint">×L</span><input id="roomL" type="number" min="50" step="10" title="Room length (cm)">
+  <span class="hint">cm</span>
+  <span class="sep"></span>
+  <button class="primary" data-add="rect">▭ Rect</button>
+  <button class="primary" data-add="circle">◯ Circle</button>
+  <button class="primary" data-add="triangle">△ Triangle</button>
+  <button class="primary" data-add="organic">☁ Organic</button>
+  <span class="sep"></span>
+  <button id="exportBtn" title="Download all rooms as a file">Export</button>
+  <button id="importBtn" title="Load a saved file">Import</button>
+  <input id="importFile" type="file" accept=".json,application/json" hidden>
+  <button id="delRoom" class="danger">Delete room</button>
+</header>
+<main>
+  <div id="stage"><svg id="svg"></svg></div>
+  <aside id="panel"></aside>
+</main>
+
+<script>
+const KEY = 'room-planner-v1';
+const SNAP = 5; // cm
+const COLORS = ['#d8c3a5','#a3b9a5','#b7c4d6','#e2b4a0','#cfc6e0','#e8d9a0','#c9c9c9'];
+let state = load();
+let selId = null;
+
+function load() {
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.rooms && s.rooms.length) return s; } catch(e) {}
+  return { current: 0, rooms: [{ name: 'Kitchen', w: 400, l: 350, items: [] }] };
+}
+function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch(e) {} }
+const room = () => state.rooms[state.current];
+const uid = () => Math.random().toString(36).slice(2, 9);
+const snap = v => Math.round(v / SNAP) * SNAP;
+
+function blobPoints(n = 9) {
+  // random radii (0.65–1.0) for a smooth organic shape
+  return Array.from({ length: n }, () => 0.65 + Math.random() * 0.35);
+}
+
+function addItem(type) {
+  const r = room();
+  const w = type === 'circle' ? 80 : 120, h = type === 'circle' ? 80 : 60;
+  const off = (r.items.length % 6) * 20; // stagger so new shapes don't stack exactly
+  const it = { id: uid(), type, label: { rect:'Item', circle:'Table', triangle:'Item', organic:'Rug' }[type],
+    x: snap(r.w / 2 - w / 2 - 50 + off), y: snap(r.l / 2 - h / 2 - 50 + off), w, h, rot: 0,
+    color: COLORS[r.items.length % COLORS.length] };
+  if (type === 'organic') it.blob = blobPoints();
+  r.items.push(it); selId = it.id; save(); render();
+}
+
+// ---------- SVG rendering ----------
+const svg = document.getElementById('svg');
+const NS = 'http://www.w3.org/2000/svg';
+let scale = 1, offX = 0, offY = 0;
+
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+function shapePath(it) {
+  const { w, h } = it;
+  if (it.type === 'triangle') return `M ${w/2} 0 L ${w} ${h} L 0 ${h} Z`;
+  if (it.type === 'organic') {
+    const n = it.blob.length, pts = it.blob.map((r, i) => {
+      const a = (i / n) * Math.PI * 2;
+      return [w/2 + Math.cos(a) * r * w/2, h/2 + Math.sin(a) * r * h/2];
+    });
+    // Catmull-Rom → bezier for a smooth closed curve
+    let d = `M ${pts[0][0]} ${pts[0][1]}`;
+    for (let i = 0; i < n; i++) {
+      const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n];
+      const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+      const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+      d += ` C ${c1[0]} ${c1[1]} ${c2[0]} ${c2[1]} ${p2[0]} ${p2[1]}`;
+    }
+    return d + ' Z';
+  }
+  return null;
+}
+
+function render() {
+  const r = room();
+  const box = svg.getBoundingClientRect();
+  const pad = 40;
+  scale = Math.min((box.width - pad * 2) / r.w, (box.height - pad * 2) / r.l);
+  if (!isFinite(scale) || scale <= 0) scale = 1;
+  offX = (box.width - r.w * scale) / 2; offY = (box.height - r.l * scale) / 2;
+  svg.innerHTML = '';
+  svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
+
+  const g = el('g', { transform: `translate(${offX},${offY}) scale(${scale})` }, svg);
+  // floor + grid (every 50cm)
+  el('rect', { x: 0, y: 0, width: r.w, height: r.l, fill: '#fff' }, g);
+  for (let x = 50; x < r.w; x += 50) el('line', { x1: x, y1: 0, x2: x, y2: r.l, stroke: x % 100 ? '#f0ede8' : '#e4dfd6', 'stroke-width': 1 / scale }, g);
+  for (let y = 50; y < r.l; y += 50) el('line', { x1: 0, y1: y, x2: r.w, y2: y, stroke: y % 100 ? '#f0ede8' : '#e4dfd6', 'stroke-width': 1 / scale }, g);
+  el('rect', { x: 0, y: 0, width: r.w, height: r.l, fill: 'none', stroke: '#333', 'stroke-width': 4 / scale }, g);
+
+  // room dimensions (screen space)
+  const t1 = el('text', { x: offX + r.w * scale / 2, y: offY - 12, class: 'dim' }, svg); t1.textContent = `${r.w} cm`;
+  const t2 = el('text', { x: offX - 12, y: offY + r.l * scale / 2, class: 'dim', transform: `rotate(-90 ${offX - 12} ${offY + r.l * scale / 2})` }, svg); t2.textContent = `${r.l} cm`;
+
+  for (const it of r.items) {
+    const sel = it.id === selId;
+    const ig = el('g', { transform: `translate(${it.x},${it.y}) rotate(${it.rot} ${it.w/2} ${it.h/2})`, class: 'shape', 'data-id': it.id }, g);
+    const common = { fill: it.color, stroke: sel ? '#5b7c6a' : '#555', 'stroke-width': (sel ? 3 : 1.5) / scale, 'fill-opacity': 0.9 };
+    if (it.type === 'rect') el('rect', { ...common, x: 0, y: 0, width: it.w, height: it.h, rx: 2 }, ig);
+    else if (it.type === 'circle') el('ellipse', { ...common, cx: it.w/2, cy: it.h/2, rx: it.w/2, ry: it.h/2 }, ig);
+    else el('path', { ...common, d: shapePath(it) }, ig);
+    if (sel) {
+      el('rect', { x: 0, y: 0, width: it.w, height: it.h, fill: 'none', stroke: '#5b7c6a', 'stroke-dasharray': `${4/scale} ${4/scale}`, 'stroke-width': 1 / scale }, ig);
+      el('circle', { cx: it.w, cy: it.h, r: 9 / scale, class: 'handle', 'data-handle': 'size', 'stroke-width': 2 / scale }, ig);
+      el('line', { x1: it.w/2, y1: 0, x2: it.w/2, y2: -24 / scale, stroke: '#5b7c6a', 'stroke-width': 1.5 / scale }, ig);
+      el('circle', { cx: it.w/2, cy: -24 / scale, r: 8 / scale, class: 'rot', 'data-handle': 'rot' }, ig);
+    }
+  }
+  // labels drawn upright in screen space so they never rotate or scale oddly
+  for (const it of r.items) {
+    const cx = offX + (it.x + it.w/2) * scale, cy = offY + (it.y + it.h/2) * scale;
+    const t = el('text', { x: cx, y: cy - 7, class: 'lbl' }, svg); t.textContent = it.label;
+    const d = el('text', { x: cx, y: cy + 10, class: 'dim' }, svg); d.textContent = `${Math.round(it.w)}×${Math.round(it.h)}`;
+  }
+  renderHeader(); renderPanel();
+}
+
+// ---------- interaction ----------
+let drag = null;
+function toRoom(e) {
+  const b = svg.getBoundingClientRect();
+  return { x: (e.clientX - b.left - offX) / scale, y: (e.clientY - b.top - offY) / scale };
+}
+svg.addEventListener('pointerdown', e => {
+  const shapeEl = e.target.closest('[data-id]');
+  if (!shapeEl) { selId = null; render(); return; }
+  const it = room().items.find(i => i.id === shapeEl.dataset.id);
+  selId = it.id;
+  const p = toRoom(e);
+  const handle = e.target.dataset.handle;
+  drag = { it, mode: handle || 'move', start: p, orig: { ...it } };
+  svg.setPointerCapture(e.pointerId);
+  render();
+});
+svg.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const p = toRoom(e), { it, orig } = drag;
+  if (drag.mode === 'move') {
+    it.x = snap(orig.x + p.x - drag.start.x); it.y = snap(orig.y + p.y - drag.start.y);
+  } else if (drag.mode === 'size') {
+    // resize in the item's own (rotated) frame
+    const a = -orig.rot * Math.PI / 180, dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+    const lx = dx * Math.cos(a) - dy * Math.sin(a), ly = dx * Math.sin(a) + dy * Math.cos(a);
+    it.w = Math.max(10, snap(orig.w + lx)); it.h = Math.max(10, snap(orig.h + ly));
+    it.x = orig.x; it.y = orig.y;
+  } else if (drag.mode === 'rot') {
+    const cx = orig.x + orig.w/2, cy = orig.y + orig.h/2;
+    let deg = Math.atan2(p.y - cy, p.x - cx) * 180 / Math.PI + 90;
+    if (!e.shiftKey) deg = Math.round(deg / 15) * 15;
+    it.rot = ((Math.round(deg) % 360) + 360) % 360;
+  }
+  render();
+});
+const endDrag = () => { if (drag) { drag = null; save(); } };
+svg.addEventListener('pointerup', endDrag);
+svg.addEventListener('pointercancel', endDrag);
+window.addEventListener('resize', render);
+window.addEventListener('keydown', e => {
+  if (!selId || e.target.tagName === 'INPUT') return;
+  const it = room().items.find(i => i.id === selId);
+  const step = e.shiftKey ? 1 : SNAP;
+  if (e.key === 'Delete' || e.key === 'Backspace') { removeSel(); return; }
+  const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+  if (mv) { it.x += mv[0]; it.y += mv[1]; e.preventDefault(); save(); render(); }
+});
+
+function removeSel() {
+  const r = room(); r.items = r.items.filter(i => i.id !== selId); selId = null; save(); render();
+}
+
+// ---------- side panel ----------
+const panel = document.getElementById('panel');
+function renderPanel() {
+  const it = room().items.find(i => i.id === selId);
+  if (!it) {
+    panel.innerHTML = `<h2>${room().name}</h2>
+      <p class="hint">Add a shape with the green buttons, then tap it to edit.<br><br>
+      • Drag to move<br>• Drag the white corner dot to resize<br>• Drag the green top dot to rotate (snaps to 15°)<br>
+      • Arrow keys nudge 5 cm (Shift = 1 cm)<br><br>Grid lines = 50 cm. Everything saves automatically in this browser — use Export to keep a backup or move to another device.</p>
+      <p class="hint">${room().items.length} item(s) in this room.</p>`;
+    return;
+  }
+  panel.innerHTML = `<h2>Selected: ${it.type}</h2>
+    <div class="row"><label>Label</label><input type="text" id="pLabel"></div>
+    <div class="row"><label>Width</label><input type="number" id="pW" min="5" step="5"> cm</div>
+    <div class="row"><label>Depth</label><input type="number" id="pH" min="5" step="5"> cm</div>
+    <div class="row"><label>From left</label><input type="number" id="pX" step="5"> cm</div>
+    <div class="row"><label>From top</label><input type="number" id="pY" step="5"> cm</div>
+    <div class="row"><label>Rotation</label><input type="number" id="pR" step="15"> °</div>
+    <div class="row"><label>Colour</label><input type="color" id="pC"></div>
+    <div class="row" style="flex-wrap:wrap">
+      ${it.type === 'organic' ? '<button id="pBlob">Reshape</button>' : ''}
+      <button id="pDup">Duplicate</button>
+      <button id="pDel" class="danger">Delete</button>
+    </div>`;
+  const bind = (id, key, num) => {
+    const inp = document.getElementById(id); inp.value = it[key];
+    inp.addEventListener('input', () => {
+      let v = num ? parseFloat(inp.value) : inp.value;
+      if (num && !isFinite(v)) return;
+      if ((key === 'w' || key === 'h') && v < 5) return;
+      it[key] = v; save(); renderCanvasOnly();
+    });
+  };
+  bind('pLabel', 'label'); bind('pW', 'w', 1); bind('pH', 'h', 1);
+  bind('pX', 'x', 1); bind('pY', 'y', 1); bind('pR', 'rot', 1); bind('pC', 'color');
+  const blobBtn = document.getElementById('pBlob');
+  if (blobBtn) blobBtn.onclick = () => { it.blob = blobPoints(); save(); render(); };
+  document.getElementById('pDup').onclick = () => {
+    const c = { ...it, id: uid(), x: it.x + 20, y: it.y + 20, blob: it.blob ? [...it.blob] : undefined };
+    room().items.push(c); selId = c.id; save(); render();
+  };
+  document.getElementById('pDel').onclick = removeSel;
+}
+// re-render the drawing without rebuilding the panel (keeps keyboard focus while typing)
+function renderCanvasOnly() { const p = renderPanel; renderPanel = () => {}; render(); renderPanel = p; }
+
+// ---------- header / rooms ----------
+const roomSel = document.getElementById('roomSel'), roomW = document.getElementById('roomW'), roomL = document.getElementById('roomL');
+function renderHeader() {
+  roomSel.innerHTML = state.rooms.map((r, i) => `<option value="${i}">${r.name.replace(/</g, '&lt;')}</option>`).join('');
+  roomSel.value = state.current;
+  if (document.activeElement !== roomName) roomName.value = room().name;
+  if (document.activeElement !== roomW) roomW.value = room().w;
+  if (document.activeElement !== roomL) roomL.value = room().l;
+}
+roomSel.onchange = () => { state.current = +roomSel.value; selId = null; save(); render(); };
+roomW.oninput = () => { const v = parseFloat(roomW.value); if (v >= 50) { room().w = v; save(); render(); } };
+roomL.oninput = () => { const v = parseFloat(roomL.value); if (v >= 50) { room().l = v; save(); render(); } };
+const roomName = document.getElementById('roomName');
+roomName.oninput = () => { room().name = roomName.value || 'Room'; save(); renderHeader(); };
+document.getElementById('newRoom').onclick = () => {
+  state.rooms.push({ name: 'Room ' + (state.rooms.length + 1), w: 400, l: 400, items: [] }); state.current = state.rooms.length - 1; selId = null; save(); render();
+};
+const delBtn = document.getElementById('delRoom');
+delBtn.onclick = () => {
+  if (state.rooms.length === 1) { delBtn.textContent = 'Need 1 room'; setTimeout(() => delBtn.textContent = 'Delete room', 1500); return; }
+  if (delBtn.textContent !== 'Tap again to delete') { delBtn.textContent = 'Tap again to delete'; setTimeout(() => delBtn.textContent = 'Delete room', 3000); return; }
+  delBtn.textContent = 'Delete room';
+  state.rooms.splice(state.current, 1); state.current = 0; selId = null; save(); render();
+};
+document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addItem(b.dataset.add));
+
+document.getElementById('exportBtn').onclick = () => {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = 'room-layout.json'; a.click();
+  // fallback for places where downloads are blocked: copy to clipboard too
+  try { navigator.clipboard.writeText(JSON.stringify(state)).catch(() => {}); } catch (e) {}
+};
+const importFile = document.getElementById('importFile');
+document.getElementById('importBtn').onclick = () => importFile.click();
+importFile.onchange = async () => {
+  try {
+    const s = JSON.parse(await importFile.files[0].text());
+    if (!s.rooms || !s.rooms.length) throw 0;
+    state = s; state.current = 0; selId = null; save(); render();
+  } catch (e) { document.getElementById('importBtn').textContent = 'Bad file'; }
+  importFile.value = '';
+};
+
+render();
+</script>
+</body>
+</html>
