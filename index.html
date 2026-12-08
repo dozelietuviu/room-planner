@@ -16,6 +16,7 @@
   button:hover { border-color:var(--accent); }
   button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
   button.danger { color:#b33; }
+  button:disabled { opacity:.4; cursor:default; border-color:var(--line); }
   select, input { border:1px solid var(--line); border-radius:8px; padding:5px 8px; background:#fff; }
   input[type=number] { width:80px; }
   .sep { width:1px; height:24px; background:var(--line); margin:0 4px; }
@@ -54,6 +55,9 @@
   <button class="primary" data-add="triangle">△ Triangle</button>
   <button class="primary" data-add="organic">☁ Organic</button>
   <span class="sep"></span>
+  <button id="undoBtn" title="Undo (Ctrl+Z)">↶ Undo</button>
+  <button id="redoBtn" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
+  <span class="sep"></span>
   <button id="exportBtn" title="Download all rooms as a file">Export</button>
   <button id="importBtn" title="Load a saved file">Import</button>
   <input id="importFile" type="file" accept=".json,application/json" hidden>
@@ -75,7 +79,36 @@ function load() {
   try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.rooms && s.rooms.length) return s; } catch(e) {}
   return { current: 0, rooms: [{ name: 'Kitchen', w: 400, l: 350, items: [] }] };
 }
-function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch(e) {} }
+// ---------- undo / redo ----------
+// every save records the previous state; rapid typing in a field is merged into one step
+const undoStack = [], redoStack = [], MAX_HISTORY = 100;
+let lastSaved = JSON.stringify(state), lastMergeAt = 0;
+function save(merge) {
+  const now = JSON.stringify(state);
+  if (now === lastSaved) return;
+  const t = Date.now();
+  if (!(merge && t - lastMergeAt < 1000 && undoStack.length)) {
+    undoStack.push(lastSaved); if (undoStack.length > MAX_HISTORY) undoStack.shift();
+  }
+  lastMergeAt = merge ? t : 0;
+  redoStack.length = 0; lastSaved = now;
+  try { localStorage.setItem(KEY, now); } catch(e) {}
+  updateUndoButtons();
+}
+function restore(from, to) {
+  if (!from.length) return;
+  to.push(lastSaved); lastSaved = from.pop(); state = JSON.parse(lastSaved); lastMergeAt = 0;
+  if (!room()) state.current = 0;
+  if (!room().items.some(i => i.id === selId)) selId = null;
+  try { localStorage.setItem(KEY, lastSaved); } catch(e) {}
+  render(); updateUndoButtons();
+}
+const undo = () => restore(undoStack, redoStack), redo = () => restore(redoStack, undoStack);
+function updateUndoButtons() {
+  const u = document.getElementById('undoBtn'), r = document.getElementById('redoBtn');
+  if (u) { u.disabled = !undoStack.length; u.textContent = undoStack.length ? `↶ Undo (${undoStack.length})` : '↶ Undo'; }
+  if (r) r.disabled = !redoStack.length;
+}
 const room = () => state.rooms[state.current];
 const uid = () => Math.random().toString(36).slice(2, 9);
 const snap = v => Math.round(v / SNAP) * SNAP;
@@ -187,6 +220,10 @@ function render() {
     el('rect', { x: bx - 6, y: by - 3, width: 8, height: 8, fill: 'none', stroke: '#fff', 'stroke-width': 1.6, rx: 1.5 }, bg);
     el('rect', { x: bx - 2, y: by - 7, width: 8, height: 8, fill: '#5b7c6a', stroke: '#fff', 'stroke-width': 1.6, rx: 1.5 }, bg);
     el('title', {}, bg).textContent = 'Duplicate (Ctrl+D)';
+    const dg = el('g', { 'data-del': '1', style: 'cursor:pointer' }, svg);
+    el('circle', { cx: bx, cy: by + 36, r: 15, fill: '#b94a3e' }, dg);
+    el('path', { d: `M ${bx-5} ${by+31} L ${bx+5} ${by+41} M ${bx+5} ${by+31} L ${bx-5} ${by+41}`, stroke: '#fff', 'stroke-width': 2.2, 'stroke-linecap': 'round' }, dg);
+    el('title', {}, dg).textContent = 'Delete (Del)';
   }
   renderHeader(); renderPanel();
 }
@@ -207,6 +244,7 @@ function toRoom(e) {
 }
 svg.addEventListener('pointerdown', e => {
   if (e.target.closest('[data-dup]')) { duplicateSel(); return; }
+  if (e.target.closest('[data-del]')) { removeSel(); return; }
   const shapeEl = e.target.closest('[data-id]');
   if (!shapeEl) { selId = null; render(); return; }
   const it = room().items.find(i => i.id === shapeEl.dataset.id);
@@ -246,7 +284,11 @@ svg.addEventListener('pointerup', endDrag);
 svg.addEventListener('pointercancel', endDrag);
 window.addEventListener('resize', render);
 window.addEventListener('keydown', e => {
-  if (!selId || e.target.tagName === 'INPUT') return;
+  if (e.target.tagName === 'INPUT') return;
+  const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if (mod && k === 'y') { e.preventDefault(); redo(); return; }
+  if (!selId) return;
   const it = room().items.find(i => i.id === selId);
   const step = e.shiftKey ? 1 : SNAP;
   if (e.key === 'Delete' || e.key === 'Backspace') { removeSel(); return; }
@@ -267,7 +309,7 @@ function renderPanel() {
     panel.innerHTML = `<h2>${room().name}</h2>
       <p class="hint">Add a shape with the green buttons, then tap it to edit.<br><br>
       • Drag to move<br>• Drag any white dot or square on the edges to resize<br>• Drag the green top dot to rotate (snaps to 15°)<br>
-      • Tap the green copy button (or Ctrl+D) to duplicate — the copy lands right next to the original<br>• Arrow keys nudge 5 cm (Shift = 1 cm)<br><br>Grid lines = 50 cm. Everything saves automatically in this browser — use Export to keep a backup or move to another device.</p>
+      • Tap the green copy button (or Ctrl+D) to duplicate — the copy lands right next to the original<br>• Red × (or Delete key) removes the selected shape<br>• Undo / Redo up top (Ctrl+Z / Ctrl+Shift+Z) — up to 100 steps back<br>• Arrow keys nudge 5 cm (Shift = 1 cm)<br><br>Grid lines = 50 cm. Everything saves automatically in this browser — use Export to keep a backup or move to another device.</p>
       <p class="hint">${room().items.length} item(s) in this room.</p>`;
     return;
   }
@@ -290,7 +332,7 @@ function renderPanel() {
       let v = num ? parseFloat(inp.value) : inp.value;
       if (num && !isFinite(v)) return;
       if ((key === 'w' || key === 'h') && v < 5) return;
-      it[key] = v; save(); renderCanvasOnly();
+      it[key] = v; save(true); renderCanvasOnly();
     });
   };
   bind('pLabel', 'label'); bind('pW', 'w', 1); bind('pH', 'h', 1);
@@ -313,10 +355,12 @@ function renderHeader() {
   if (document.activeElement !== roomL) roomL.value = room().l;
 }
 roomSel.onchange = () => { state.current = +roomSel.value; selId = null; save(); render(); };
-roomW.oninput = () => { const v = parseFloat(roomW.value); if (v >= 50) { room().w = v; save(); render(); } };
-roomL.oninput = () => { const v = parseFloat(roomL.value); if (v >= 50) { room().l = v; save(); render(); } };
+roomW.oninput = () => { const v = parseFloat(roomW.value); if (v >= 50) { room().w = v; save(true); render(); } };
+roomL.oninput = () => { const v = parseFloat(roomL.value); if (v >= 50) { room().l = v; save(true); render(); } };
 const roomName = document.getElementById('roomName');
-roomName.oninput = () => { room().name = roomName.value || 'Room'; save(); renderHeader(); };
+roomName.oninput = () => { room().name = roomName.value || 'Room'; save(true); renderHeader(); };
+document.getElementById('undoBtn').onclick = undo;
+document.getElementById('redoBtn').onclick = redo;
 document.getElementById('newRoom').onclick = () => {
   state.rooms.push({ name: 'Room ' + (state.rooms.length + 1), w: 400, l: 400, items: [] }); state.current = state.rooms.length - 1; selId = null; save(); render();
 };
@@ -347,7 +391,7 @@ importFile.onchange = async () => {
   importFile.value = '';
 };
 
-render();
+render(); updateUndoButtons();
 </script>
 </body>
 </html>
