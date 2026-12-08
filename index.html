@@ -159,7 +159,12 @@ function render() {
     else el('path', { ...common, d: shapePath(it) }, ig);
     if (sel) {
       el('rect', { x: 0, y: 0, width: it.w, height: it.h, fill: 'none', stroke: '#5b7c6a', 'stroke-dasharray': `${4/scale} ${4/scale}`, 'stroke-width': 1 / scale }, ig);
-      el('circle', { cx: it.w, cy: it.h, r: 9 / scale, class: 'handle', 'data-handle': 'size', 'stroke-width': 2 / scale }, ig);
+      // 8 resize handles: corners (round) and edge midpoints (square)
+      for (const [hx, hy] of [[-1,-1],[0,-1],[1,-1],[1,0],[1,1],[0,1],[-1,1],[-1,0]]) {
+        const px = (hx + 1) / 2 * it.w, py = (hy + 1) / 2 * it.h, attrs = { class: 'handle', 'data-handle': `${hx},${hy}`, 'stroke-width': 2 / scale };
+        if (hx && hy) el('circle', { ...attrs, cx: px, cy: py, r: 8 / scale }, ig);
+        else { const s = 13 / scale; el('rect', { ...attrs, x: px - s/2, y: py - s/2, width: s, height: s, rx: 2 / scale }, ig); }
+      }
       el('line', { x1: it.w/2, y1: 0, x2: it.w/2, y2: -24 / scale, stroke: '#5b7c6a', 'stroke-width': 1.5 / scale }, ig);
       el('circle', { cx: it.w/2, cy: -24 / scale, r: 8 / scale, class: 'rot', 'data-handle': 'rot' }, ig);
     }
@@ -195,12 +200,17 @@ svg.addEventListener('pointermove', e => {
   const p = toRoom(e), { it, orig } = drag;
   if (drag.mode === 'move') {
     it.x = snap(orig.x + p.x - drag.start.x); it.y = snap(orig.y + p.y - drag.start.y);
-  } else if (drag.mode === 'size') {
-    // resize in the item's own (rotated) frame
-    const a = -orig.rot * Math.PI / 180, dx = p.x - drag.start.x, dy = p.y - drag.start.y;
-    const lx = dx * Math.cos(a) - dy * Math.sin(a), ly = dx * Math.sin(a) + dy * Math.cos(a);
-    it.w = Math.max(10, snap(orig.w + lx)); it.h = Math.max(10, snap(orig.h + ly));
-    it.x = orig.x; it.y = orig.y;
+  } else if (drag.mode.includes(',')) {
+    // resize from any side/corner in the item's own (rotated) frame; the opposite side stays put
+    const [hx, hy] = drag.mode.split(',').map(Number);
+    const t = orig.rot * Math.PI / 180, cos = Math.cos(t), sin = Math.sin(t);
+    const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+    const lx = dx * cos + dy * sin, ly = -dx * sin + dy * cos;
+    it.w = hx ? Math.max(10, snap(orig.w + hx * lx)) : orig.w;
+    it.h = hy ? Math.max(10, snap(orig.h + hy * ly)) : orig.h;
+    const sx = hx * (it.w - orig.w) / 2, sy = hy * (it.h - orig.h) / 2;
+    const cx = orig.x + orig.w / 2 + sx * cos - sy * sin, cy = orig.y + orig.h / 2 + sx * sin + sy * cos;
+    it.x = Math.round(cx - it.w / 2); it.y = Math.round(cy - it.h / 2);
   } else if (drag.mode === 'rot') {
     const cx = orig.x + orig.w/2, cy = orig.y + orig.h/2;
     let deg = Math.atan2(p.y - cy, p.x - cx) * 180 / Math.PI + 90;
@@ -233,7 +243,7 @@ function renderPanel() {
   if (!it) {
     panel.innerHTML = `<h2>${room().name}</h2>
       <p class="hint">Add a shape with the green buttons, then tap it to edit.<br><br>
-      • Drag to move<br>• Drag the white corner dot to resize<br>• Drag the green top dot to rotate (snaps to 15°)<br>
+      • Drag to move<br>• Drag any white dot or square on the edges to resize<br>• Drag the green top dot to rotate (snaps to 15°)<br>
       • Arrow keys nudge 5 cm (Shift = 1 cm)<br><br>Grid lines = 50 cm. Everything saves automatically in this browser — use Export to keep a backup or move to another device.</p>
       <p class="hint">${room().items.length} item(s) in this room.</p>`;
     return;
